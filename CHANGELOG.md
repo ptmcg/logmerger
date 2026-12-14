@@ -228,6 +228,7 @@
 - Interactive browser will use the screen width by default, or accept a command-line argument.
 
 
+[0.13.0]: https://github.com/ptmcg/log_merger/releases/tag/v0.13.0
 [0.12.0]: https://github.com/ptmcg/log_merger/releases/tag/v0.12.0
 [0.11.0]: https://github.com/ptmcg/log_merger/releases/tag/v0.11.0
 [0.10.0]: https://github.com/ptmcg/log_merger/releases/tag/v0.10.0
@@ -242,6 +243,7 @@
 [0.2.0]: https://github.com/ptmcg/log_merger/releases/tag/v0.2.0
 [0.1.0]: https://github.com/ptmcg/log_merger/releases/tag/v0.1.0
 
+[0.13.0-changes]: https://github.com/ptmcg/log_merger/compare/v0.12.0...v0.13.0
 [0.12.0-changes]: https://github.com/ptmcg/log_merger/compare/v0.11.0...v0.12.0
 [0.11.0-changes]: https://github.com/ptmcg/log_merger/compare/v0.10.0...v0.11.0
 [0.10.0-changes]: https://github.com/ptmcg/log_merger/compare/v0.9.0...v0.10.0
