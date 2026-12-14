@@ -1,6 +1,14 @@
 ## [Unreleased]
 
-### Fixed
+## [0.13.0] - 2026-12-14
+
+### [Changelog][0.14.0-changes]
+
+### Added
+
+- EXPERIMENTAL: add support for live tail of a single log file.
+
+### Changed
 
 - Removed dynamic use of unsupported `orjson` package. `logmerger`
   now always uses the stdlib `json` module.
@@ -243,6 +251,7 @@
 [0.2.0]: https://github.com/ptmcg/log_merger/releases/tag/v0.2.0
 [0.1.0]: https://github.com/ptmcg/log_merger/releases/tag/v0.1.0
 
+[0.14.0-changes]: https://github.com/ptmcg/log_merger/compare/v0.13.0...v0.14.0
 [0.13.0-changes]: https://github.com/ptmcg/log_merger/compare/v0.12.0...v0.13.0
 [0.12.0-changes]: https://github.com/ptmcg/log_merger/compare/v0.11.0...v0.12.0
 [0.11.0-changes]: https://github.com/ptmcg/log_merger/compare/v0.10.0...v0.11.0

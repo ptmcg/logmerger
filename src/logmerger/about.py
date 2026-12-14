@@ -1,5 +1,5 @@
 VERSION = "0.14.0"
-RELEASE_YEAR = "2025"
+RELEASE_YEAR = "2026"
 
 text = fr"""
 # logmerger
@@ -47,6 +47,7 @@ The interactive mode of `logmerger` defines several keystroke navigation command
 |  T  | Prompt for timestamp to move cursor to (if no log message at the exact timestamp, will move to first line after timestamp) |
 |  S  | Capture a screenshot of the current visible screen                                                                         |
 |  I  | Display statistics on the input log files                                                                                  |
+| End | Resume following the bottom in tail mode                                                                                   |
 |  H  | Display this helpful text                                                                                                  |
 |  Q  | Quit                                                                                                                       |
 
@@ -76,6 +77,7 @@ The command to run `logmerger` accepts several options, followed by one or more 
 | --start, -s              | start time for merging logs                                                                      |
 | --end, -e                | end time for merging logs                                                                        |
 | --autoclip, -ac          | clip start and end times from logs in first log file                                             |
+| --tail DURATION          | follow one active text or JSONL log, including recent history (for example `15m`)                 |
 | --ignore_non_timestamped | ignore log lines that do not have a timestamp                                                    |
 | --csv                    | output merged logs as CSV                                                                        |
 | --timestamp_format       | define one or more custom formats for log file timestamps                                        |
@@ -83,6 +85,19 @@ The command to run `logmerger` accepts several options, followed by one or more 
 
 
 ## Usage tips
+
+### Follow an active log
+
+`logmerger --tail 15m app.log` shows entries from the last 15 minutes at startup,
+then follows newly completed entries. Durations use positive integers and `s`, `m`,
+`h`, or `d`. Add `--output -` for continuous stdout. Live entries are sorted in
+one-second batches, so late entries can appear out of order. Move away from the
+bottom to pause following; press End to resume. Interactive history is unbounded.
+
+Tail mode supports only one plain-text or JSONL input. It cannot be combined with
+`--start`, `--end`, `--autoclip`, `--csv`, `--demo`, or an output file; compressed
+files and packet captures are not supported. Replacement and truncation are
+followed, but a very fast truncate-and-regrow may not be detected.
 
 ### Use `logmerger` with a single log file
 

@@ -19,6 +19,7 @@ import littletable as lt
 
 from logmerger.file_reading import FileReader
 from logmerger.interactive_viewing import InteractiveLogMergeViewerApp
+from logmerger.live_tailing import LiveTailFeed, StdoutLiveSink
 from logmerger.merging import Merger
 from logmerger.multiline_log_handler import MultilineLogCollapser
 from logmerger.timestamp_wrapper import TimestampedLineTransformer
@@ -87,6 +88,11 @@ def make_argument_parser() -> argparse.ArgumentParser:
         "--autoclip", "-ac",
         action="store_true",
         help="clip merging to time range of logs in first log file",
+    )
+    parser.add_argument(
+        "--tail",
+        metavar="DURATION",
+        help="follow one log file, including entries from this much recent history (e.g. 15m)",
     )
     parser.add_argument(
         "--ignore_non_timestamped",
@@ -158,17 +164,47 @@ def parse_relative_time(ts_str: str) -> datetime:
     followed by "s", "m", "h", or "d", return a datetime object that
     many seconds, minutes, hours, or days in the past.
     """
-    parts = re.match(r"(\d+)([smhd])$", ts_str, flags=re.IGNORECASE)
+    parts = re.fullmatch(r"(\d+)([smhd])", ts_str, flags=re.IGNORECASE)
     if parts is None:
         raise ValueError(f"invalid relative time string {ts_str!r}")
 
     qty, unit = parts.groups()
+    unit = unit.lower()
     seconds = int(qty)
     now = datetime.now()
     for unit_type, mult in [("s", 1), ("m", 60), ("h", 60), ("d", 24)]:
         seconds *= mult
         if unit == unit_type:
             return now - timedelta(seconds=seconds)
+
+
+def validate_tail_options(config: argparse.Namespace) -> None:
+    duration = getattr(config, "tail", None)
+    if duration is None:
+        return
+
+    parts = re.fullmatch(r"(\d+)([smhd])", duration, flags=re.IGNORECASE)
+    if parts is None or int(parts.group(1)) <= 0:
+        raise ValueError("--tail must be a positive duration using s, m, h, or d (for example 15m)")
+
+    if len(config.files) != 1:
+        raise ValueError("--tail requires exactly one input file")
+    if getattr(config, "start", None) is not None:
+        raise ValueError("--tail cannot be combined with --start")
+    if getattr(config, "end", None) is not None:
+        raise ValueError("--tail cannot be combined with --end")
+    if getattr(config, "autoclip", False):
+        raise ValueError("--tail cannot be combined with --autoclip")
+    if getattr(config, "csv", None) is not None:
+        raise ValueError("--tail cannot be combined with --csv")
+    if getattr(config, "output", None) not in (None, "-"):
+        raise ValueError("--tail supports only interactive output or --output -")
+    if getattr(config, "demo", False):
+        raise ValueError("--tail cannot be combined with --demo")
+
+    suffix = Path(config.files[0]).suffix.lower()
+    if suffix in {".csv", ".gz", ".zip", ".pcap", ".pcapng", ".demo"}:
+        raise ValueError(f"--tail does not support input file type {suffix!r}")
 
 
 
@@ -186,6 +222,10 @@ def label(s: str):
 class LogMergerApplication:
     def __init__(self, config: argparse.Namespace):
         self.config = config
+
+        self.tail_duration = getattr(config, "tail", None)
+        validate_tail_options(config)
+        self.tail_start_time = parse_relative_time(self.tail_duration) if self.tail_duration else None
 
         if config.timestamp_formats:
             formats = sum(config.timestamp_formats, [])
@@ -244,6 +284,13 @@ class LogMergerApplication:
         return ts is None or self.start_time <= ts <= self.end_time
 
     def run(self) -> None:
+        if self.tail_duration:
+            if self.save_to_file == "-" or not self.textual_output:
+                self._run_tail_to_stdout()
+            else:
+                self._display_merged_lines_interactively(lt.Table())
+            return
+
         # generate dicts, one per timestamp, with values for each log file for the respective
         # log line from that file at that timestamp, or "" if no log line at that timestamp
         merged_lines = self._merge_log_file_lines()
@@ -292,6 +339,31 @@ class LogMergerApplication:
 
         elif self.textual_output:
             self._display_merged_lines_interactively(merged_lines_table)
+
+    def _create_live_feed(self) -> LiveTailFeed:
+        path = self.file_names[0]
+        return LiveTailFeed(
+            path,
+            cutoff=self.tail_start_time,
+            encoding=self.encoding,
+            jsonl=Path(path).suffix.lower() == ".jsonl",
+            ignore_non_timestamped=self.config.ignore_non_timestamped,
+        )
+
+    def _run_tail_to_stdout(self) -> None:
+        feed = self._create_live_feed()
+        sink = StdoutLiveSink(
+            self.file_names[0],
+            width=self.total_width,
+            line_numbers=self.config.line_numbers,
+        )
+        try:
+            for batch in feed.iter_batches():
+                sink.write_batch(batch)
+        except (BrokenPipeError, KeyboardInterrupt):
+            pass
+        finally:
+            feed.close()
 
     def _merge_log_file_lines(self) -> Generator[dict[str, T], None, None]:
 
@@ -412,6 +484,7 @@ class LogMergerApplication:
             merged_log_lines_table=merged_log_lines,
             show_merged_logs_inline=self.config.inline,
             show_clock=self.config.show_clock,
+            live_feed=self._create_live_feed() if self.tail_duration else None,
         )
         app.run()
 
@@ -420,6 +493,9 @@ def main():
 
     parser = make_argument_parser()
     args_ns = parser.parse_args()
+
+    if args_ns.tail and args_ns.demo:
+        parser.error("--tail cannot be combined with --demo")
 
     if args_ns.demo:
         # put pretend file names in to run demo

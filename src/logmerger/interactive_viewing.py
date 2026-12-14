@@ -18,6 +18,7 @@ from textual.widgets import DataTable, Footer, Header
 
 from logmerger.tui.dialogs import ModalInputDialog, ModalAboutDialog, ModalJumpDialog, ProgressWidget
 from logmerger.tui.validators import TimestampValidator
+from logmerger.live_tailing import LiveBatch, LiveTailFeed
 
 try:
     from itertools import batched
@@ -99,6 +100,7 @@ class InteractiveLogMergeViewerApp(App):
         Binding(key="s", action="take_screenshot", description="Screenshot"),
         Binding(key="i", action="show_info", description="Info"),
         Binding(key="h", action="help_about", description="Help/About"),
+        Binding(key="end", action="resume_follow", description="Follow Live"),
     ]
 
     def __init__(self, *args, **kwargs):
@@ -114,6 +116,13 @@ class InteractiveLogMergeViewerApp(App):
         self.current_search_string: str = ""
         self.current_jump: Jump = None  # noqa
         self.current_goto_timestamp_string: str = ""
+        self.live_feed: LiveTailFeed | None = None
+        self.follow_bottom = True
+        self._live_worker = None
+        self._live_error = None
+        self._live_row_indexes: dict[str, int] = {}
+        self._live_row_keys: dict[str, object] = {}
+        self._live_columns: list[str] = []
         self.timestamp_validator = TimestampValidator(
             timestamp_parser=partial(parse_time_using, formats=VALID_INPUT_TIME_FORMATS),
         )
@@ -128,6 +137,7 @@ class InteractiveLogMergeViewerApp(App):
             merged_log_lines_table: lt.Table,
             show_merged_logs_inline: bool,
             show_clock: bool,
+            live_feed: LiveTailFeed | None = None,
     ) -> None:
         self.log_file_names = log_file_names
         self.merged_log_lines_table = merged_log_lines_table
@@ -135,6 +145,15 @@ class InteractiveLogMergeViewerApp(App):
         self.show_line_numbers = show_line_numbers
         self.show_merged_logs_inline = show_merged_logs_inline
         self.show_clock = show_clock
+        self.live_feed = live_feed
+
+    @property
+    def is_live_tailing(self):
+        """
+        If merged_log_lines_table is empty, infer that we must be
+        live tailing.
+        """
+        return not len(self.merged_log_lines_table)
 
     def compose(self) -> ComposeResult:
         if self.show_clock:
@@ -143,10 +162,180 @@ class InteractiveLogMergeViewerApp(App):
         yield Footer()
 
     def on_mount(self) -> None:
-        if self.show_merged_logs_inline:
+        if self.live_feed is not None:
+            self._setup_live_table()
+            self._live_worker = self._consume_live_feed()
+        elif self.show_merged_logs_inline:
             self.load_data_inline()
         else:
             self.load_data_side_by_side()
+
+    def on_unmount(self) -> None:
+        if self._live_worker is not None:
+            self._live_worker.cancel()
+        if self.live_feed is not None:
+            self.live_feed.close()
+
+    def on_data_table_row_highlighted(self, event: DataTable.RowHighlighted) -> None:
+        if self.live_feed is not None:
+            display_table = event.data_table
+            if display_table.row_count:
+                self.follow_bottom = display_table.cursor_row == display_table.row_count - 1
+
+    def _setup_live_table(self) -> None:
+        display_table = self.query_one(DataTable)
+        display_table.cursor_type = "row"
+        display_table.zebra_stripes = True
+
+        if self.show_merged_logs_inline:
+            self._live_columns = (["line"] if self.show_line_numbers else []) + [
+                "timestamp", "file", "log"
+            ]
+            display_table.fixed_columns = (2 if self.show_line_numbers else 1) + 1
+        else:
+            self._live_columns = (["line"] if self.show_line_numbers else []) + [
+                "timestamp", *self.log_file_names
+            ]
+            display_table.fixed_columns = 2 if self.show_line_numbers else 1
+        for column in self._live_columns:
+            display_table.add_column(column, key=column)
+
+    @work(thread=True, exit_on_error=False)
+    def _consume_live_feed(self) -> None:
+        try:
+            for batch in self.live_feed.iter_batches():
+                self.call_from_thread(self.add_live_batch, batch)
+        except Exception as exc:
+            self._live_error = exc
+            self.call_from_thread(self.notify, f"Live tail failed: {exc}", severity="error")
+
+    def add_live_batch(self, batch: LiveBatch) -> None:
+        if not batch.rows:
+            return
+        display_table = self.query_one(DataTable)
+        follow_bottom = self.follow_bottom
+        with self.batch_update():
+            for live_row in batch.rows:
+                timestamp = (
+                    live_row.timestamp.strftime("%Y-%m-%d %H:%M:%S.%f")[:23]
+                    if live_row.timestamp != datetime.min else ""
+                )
+                leading = list(itertools.takewhile(lambda line: line.is_continuation, live_row.lines))
+                if leading and len(leading) < len(live_row.lines) and timestamp in self._live_row_indexes:
+                    previous_index = self._live_row_indexes[timestamp]
+                    previous = self.merged_log_lines_table[previous_index]
+                    filename = self.log_file_names[0]
+                    previous_content = getattr(previous, filename, "")
+                    continuation = "\n".join(line.text for line in leading)
+                    setattr(previous, filename, f"{previous_content}\n{continuation}" if previous_content else continuation)
+                    self._update_live_row(display_table, timestamp, previous, previous_index)
+                    content = "\n".join(line.text for line in live_row.lines[len(leading):])
+                else:
+                    content = live_row.content
+                row_index = (
+                    self._live_row_indexes.get(timestamp)
+                    if all(line.is_continuation for line in live_row.lines)
+                    else None
+                )
+                if row_index is None:
+                    row_values = {}
+                    if self.show_line_numbers:
+                        row_values["line"] = str(len(self.merged_log_lines_table) + 1)
+                    row_values["timestamp"] = timestamp
+                    row_values[self.log_file_names[0]] = content
+                    line_data = types.SimpleNamespace(**row_values)
+                    self.merged_log_lines_table.insert(line_data)
+                    row_index = len(self.merged_log_lines_table) - 1
+                    row_key = display_table.add_row(
+                        *self._format_live_row(line_data, row_index),
+                        height=self._live_row_height(line_data, row_index),
+                        key=f"live-{row_index}",
+                    )
+                    self._live_row_indexes[timestamp] = row_index
+                    self._live_row_keys[timestamp] = row_key
+                else:
+                    line_data = self.merged_log_lines_table[row_index]
+                    current_content = getattr(line_data, self.log_file_names[0], "")
+                    updated_content = f"{current_content}\n{content}" if current_content else content
+                    setattr(line_data, self.log_file_names[0], updated_content)
+                    self._update_live_row(display_table, timestamp, line_data, row_index)
+
+        if follow_bottom and display_table.row_count:
+            display_table.move_cursor(row=display_table.row_count - 1, animate=False)
+            self.follow_bottom = True
+
+    def _format_live_row(self, line_data: types.SimpleNamespace, row_index: int) -> list[str]:
+        line_number = str(row_index + 1)
+        if self.show_merged_logs_inline:
+            values = []
+            if self.show_line_numbers:
+                values.append(line_number)
+            values.append(line_data.timestamp)
+
+            filename = self.log_file_names[0]
+            content = getattr(line_data, filename, "")
+            screen_width = self.display_width or self.size.width or 120
+            fixed_width = 25 + (8 if self.show_line_numbers else 0)
+            available_width = max(1, screen_width - fixed_width)
+            file_width = max(1, min(available_width // 3, len(filename) + 1))
+            content_width = max(1, screen_width - fixed_width - file_width)
+            file_lines = textwrap.wrap(filename, width=max(1, file_width - 1)) or [""]
+            content_lines = [
+                textwrap.wrap(line, width=max(1, content_width - 1)) or [""]
+                for line in content.splitlines()
+            ]
+            file_values = []
+            content_values = []
+            for file_line, content_line in itertools.zip_longest(
+                file_lines,
+                itertools.chain.from_iterable(content_lines),
+                fillvalue="",
+            ):
+                file_values.append(file_line)
+                content_values.append(content_line)
+            values.extend(("\n".join(file_values), "\n".join(content_values)))
+            return [_rich_escape(value) for value in values]
+
+        values = []
+        if self.show_line_numbers:
+            values.append(line_number)
+        values.append(line_data.timestamp)
+        screen_width = self.display_width or self.size.width or 120
+        file_width = max(1, int((screen_width - 25 - (8 if self.show_line_numbers else 0)) * 0.9))
+        for filename in self.log_file_names:
+            content = getattr(line_data, filename, "")
+            wrapped = "\n".join(
+                "\n ".join(textwrap.wrap(line, max(1, file_width - 1)))
+                for line in content.splitlines()
+            )
+            values.append(_rich_escape(wrapped))
+        return values
+
+    def _live_row_height(self, line_data: types.SimpleNamespace, row_index: int) -> int:
+        rendered = self._format_live_row(line_data, row_index)
+        fixed_columns = (2 if self.show_line_numbers else 1) + (
+            1 if self.show_merged_logs_inline else 0
+        )
+        return _max_line_count(rendered[fixed_columns:])
+
+    def _update_live_row(
+        self,
+        display_table: DataTable,
+        timestamp: str,
+        line_data: types.SimpleNamespace,
+        row_index: int,
+    ) -> None:
+        row_key = self._live_row_keys[timestamp]
+        values = self._format_live_row(line_data, row_index)
+        for column, value in zip(self._live_columns, values):
+            display_table.update_cell(row_key, column, value)
+        row_height = self._live_row_height(line_data, row_index)
+        row = display_table.rows[row_key]
+        if row.height != row_height:
+            row.height = row_height
+            display_table._clear_caches()
+            display_table._update_dimensions(set())
+            display_table.refresh()
 
     @work
     async def load_data_side_by_side(self):
@@ -400,6 +589,8 @@ class InteractiveLogMergeViewerApp(App):
 
     def get_current_cursor_timestamp(self) -> Optional[datetime]:
         dt: DataTable = self.query_one(DataTable)
+        if self.is_live_tailing or dt.cursor_row >= len(self.merged_log_lines_table):
+            return None
         current_rec = self.merged_log_lines_table[dt.cursor_row]
         timestamp_str = current_rec.timestamp
         if timestamp_str:
@@ -415,6 +606,9 @@ class InteractiveLogMergeViewerApp(App):
         self.current_jump = None
 
     def _move_to_relative_search_line(self, move_delta: int, limit: int) -> None:
+        if self.is_live_tailing:
+            self.bell()
+            return
         search_string = self.current_search_string.lower()
 
         cur_line_number = self.get_current_cursor_line_index() + move_delta
@@ -457,6 +651,8 @@ class InteractiveLogMergeViewerApp(App):
         )
 
     def move_cursor_to_line_number(self, line_number: int) -> None:
+        if self.is_live_tailing:
+            return
         if line_number >= len(self.merged_log_lines_table):
             line_number = len(self.merged_log_lines_table) - 1
         elif line_number < 0:
@@ -490,7 +686,7 @@ class InteractiveLogMergeViewerApp(App):
         )
 
     def move_cursor_to_timestamp(self, timestamp_str: str) -> None:
-        if not timestamp_str:
+        if not timestamp_str or self.is_live_tailing:
             return
 
         self.current_goto_timestamp_string = timestamp_str
@@ -499,24 +695,33 @@ class InteractiveLogMergeViewerApp(App):
         target_timestamp = self.timestamp_validator.convert_time_str(timestamp_str)
         target_timestamp_str = target_timestamp.strftime("%Y-%m-%d %H:%M:%S.%f")[:23]
 
-        current_row_time = self.get_current_cursor_timestamp()
-        cur_line_number = self.get_current_cursor_line_index()
-
-        if current_row_time == target_timestamp:
+        timestamped_rows = [
+            (self.timestamp_validator.convert_time_str(row.timestamp), index)
+            for index, row in enumerate(self.merged_log_lines_table)
+            if row.timestamp
+        ]
+        if not timestamped_rows:
             return
-
-        if current_row_time < target_timestamp:
-            while cur_line_number < len(self.merged_log_lines_table) - 1:
-                if self.merged_log_lines_table[cur_line_number].timestamp >= target_timestamp_str:
-                    break
-                cur_line_number += 1
+        after_target = [row for row in timestamped_rows if row[0] >= target_timestamp]
+        if after_target:
+            _, row_index = min(after_target)
         else:
-            while cur_line_number > 0:
-                if self.merged_log_lines_table[cur_line_number].timestamp <= target_timestamp_str:
-                    break
-                cur_line_number -= 1
+            _, row_index = max(timestamped_rows)
+        self.move_cursor_to_line_number(row_index)
 
-        self.move_cursor_to_line_number(cur_line_number)
+    def action_resume_follow(self) -> None:
+        """
+        Action when "End" button is pressed (only valid when
+        live tailing).
+
+        Moves cursor to last line and resume live tail.
+        """
+        if self.live_feed is None:
+            return
+        self.follow_bottom = True
+        display_table: DataTable = self.query_one(DataTable)
+        if display_table.row_count:
+            display_table.move_cursor(row=display_table.row_count - 1, animate=False)
 
     #
     # methods to support jumping
@@ -586,17 +791,26 @@ class InteractiveLogMergeViewerApp(App):
 
         lines.append("| File | Log entries | Time range |")
         lines.append("|------|------------:|------------|")
+        if self.is_live_tailing:
+            for file_name in self.log_file_names:
+                lines.append(f"| {file_name} | 0 | - |")
+                await asyncio.sleep(0)
+            lines.append("| Overall (merged) | 0 | - |")
+            return "\n".join(lines)
+
         for file_name in self.log_file_names:
             file_times = [row for row in self.merged_log_lines_table if getattr(row, file_name, "")]
-            start_time = file_times[0].timestamp
-            end_time = file_times[-1].timestamp
-            lines.append(f"| {file_name} | {len(file_times):,} | {start_time} {end_time} |")
+            timestamps = [row.timestamp for row in file_times if row.timestamp]
+            time_range = f"{min(timestamps)} {max(timestamps)}" if timestamps else "-"
+            lines.append(f"| {file_name} | {len(file_times):,} | {time_range} |")
 
             await asyncio.sleep(0)
 
-        start_time = self.merged_log_lines_table[0].timestamp
-        end_time = self.merged_log_lines_table[-1].timestamp
-        lines.append(f"| Overall (merged) | {len(self.merged_log_lines_table):,} | {start_time} {end_time} |")
+        overall_timestamps = [row.timestamp for row in self.merged_log_lines_table if row.timestamp]
+        time_range = f"{min(overall_timestamps)} {max(overall_timestamps)}" if overall_timestamps else "-"
+        lines.append(
+            f"| Overall (merged) | {len(self.merged_log_lines_table):,} | {time_range} |"
+        )
         return "\n".join(lines)
 
     async def action_show_info(self) -> None:

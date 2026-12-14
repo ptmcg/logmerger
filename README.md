@@ -39,6 +39,24 @@ Shows the following browsable merged display (enabled using the [textual](https:
 
 Press 'h' to get help on all key commands in the interactive display.
 
+### Follow an active log
+
+Use `logmerger --tail 15m app.log` to show recent history and follow one active
+text or JSONL file. The duration is a positive integer followed by `s`, `m`, `h`,
+or `d`. Initial history is selected by timestamp relative to startup; later
+entries are shown regardless of timestamp. Use `--output -` (or pipe stdout) for
+continuous normalized table output instead of the interactive viewer.
+
+Live entries are sorted and grouped in one-second batches, so late entries can
+appear out of order or in separate rows. In the viewer, moving away from the
+bottom pauses following; press `End` to resume. Viewer history remains in memory.
+The follower handles replacement and truncation, although very rapid copy-truncate
+cycles may not be detectable. Incomplete lines are held until completed.
+
+Tail mode accepts one plain-text or JSONL input only and cannot be combined with
+`--start`, `--end`, `--autoclip`, `--csv`, `--demo`, or an output file. CSV,
+compressed files, and packet captures cannot be followed.
+
 Use `--output -` to send the merged logs to stdout:
 
 ```
@@ -88,7 +106,7 @@ To add support for merging pcap files, install using:
 
 ```
 usage: logmerger [-h] [--interactive] [--inline] [--output OUTPUT]
-                 [--start START] [--end END] [--autoclip]
+                 [--start START] [--end END] [--autoclip] [--tail DURATION]
                  [--ignore_non_timestamped] [--width WIDTH]
                  [--line_numbers] [--show_clock]
                  [--csv CSV] [--encoding ENCODING]
@@ -110,6 +128,7 @@ options:
                         start time to select time window for merging logs
   --end END, -e END     end time to select time window for merging logs
   --autoclip, -ac       clip merging to time range of logs in first log file
+  --tail DURATION       follow one log file, including recent history (e.g. 15m)
   --ignore_non_timestamped
                         ignore log lines that do not have a timestamp
   --width WIDTH, -w WIDTH

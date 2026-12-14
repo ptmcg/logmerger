@@ -136,6 +136,7 @@ class PcapFileReader(FileReader):
         try:
             import pyshark
         except ImportError:
+            pyshark = None
             print("cannot merge PCAP contents; install PCAP support using `pip install logmerger[pcap]`")
             exit(1)
 
@@ -270,18 +271,24 @@ class JsonlFileReader(FileReader):
         self._iter = self.iter_file()
 
     @staticmethod
-    def _find_dt_col(d: dict[str, Any], previous_key: str | None) -> tuple[str, Any]:
+    def find_jsonl_timestamp_field(
+        d: dict[str, Any], previous_key: str | None = None
+    ) -> tuple[str, Any]:
         if previous_key is not None:
             value = d.get(previous_key, "")
             return previous_key, value
-        for key, val in d.items():
+        for key, value in d.items():
             try:
-                tt = TimestampedLineTransformer.make_transformer_from_sample_line(str(val) + " ")
+                TimestampedLineTransformer.make_transformer_from_sample_line(str(value) + " ")
             except ValueError:
                 continue
-            return key, val
+            return key, value
         raise ValueError("Could not find timestamp in the line")
 
+    @staticmethod
+    def format_jsonl_record(d: dict[str, Any], timestamp_key: str, timestamp_value: Any) -> str:
+        content = "\n".join(f"{key}: {value}" for key, value in d.items() if key != timestamp_key)
+        return f"{timestamp_value} {content}"
 
     def iter_file(self):
         import json
@@ -290,10 +297,8 @@ class JsonlFileReader(FileReader):
         time_key = None
         for row in self._close_obj:
             d: dict = json_loads(row)
-            time_key, timestamp_entry = self._find_dt_col(d, time_key)
-            s = "\n".join([f"{key}: {value}" for key, value in d.items() if key != time_key])
-
-            yield f"{timestamp_entry} {s}"
+            time_key, timestamp_entry = self.find_jsonl_timestamp_field(d, time_key)
+            yield self.format_jsonl_record(d, time_key, timestamp_entry)
 
     def _close_reader(self):
         self._close_obj.close()

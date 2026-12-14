@@ -52,7 +52,7 @@ class TimestampedLineTransformer:
 
     @classmethod
     def make_transformer_from_sample_line(cls, s: str) -> TimestampedLineTransformer:
-        for subcls in cls.__subclasses__():
+        for subcls in (*cls.__subclasses__(), *cls.custom_transformers):
             if subcls.match(s):
                 return subcls()
         raise ValueError(f"no match for any timestamp pattern in {s!r}")
