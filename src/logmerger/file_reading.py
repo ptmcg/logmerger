@@ -284,10 +284,7 @@ class JsonlFileReader(FileReader):
 
 
     def iter_file(self):
-        try:
-            import orjson as json
-        except ImportError:
-            import json
+        import json
 
         json_loads = json.loads
         time_key = None

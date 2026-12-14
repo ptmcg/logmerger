@@ -2,6 +2,9 @@
 
 ### Fixed
 
+- Removed dynamic use of unsupported `orjson` package. `logmerger`
+  now always uses the stdlib `json` module.
+
 - Optimized file reading by defining a custom storage class instead of
   using dicts.
 
