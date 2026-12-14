@@ -8,7 +8,7 @@ version = "0.14.0"
 description = "A command-line utility to display multiple log files, merged by log timestamp"
 readme = { file = "README.md", content-type = "text/markdown" }
 requires-python = ">=3.10"
-license = "MIT"
+license = { file = "LICENSE" }
 authors = [
   { name = "Paul McGuire", email = "ptmcg.pm@gmail.com" }
 ]
