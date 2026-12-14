@@ -10,6 +10,7 @@ import bisect
 
 class WindowedSort:
     def __init__(self, window: int, seq: Iterable, *, key: Optional[Callable] = None):
+        self.window = window
         self.seq = seq
         self.key_function = key
         self.last_line_key = None
@@ -27,15 +28,15 @@ class WindowedSort:
             self.lookahead_buffer.append((key, reduce(add, values_to_merge)))
             self.last_line_key = key
 
-        # if the lookahead_buffer is smaller than the window, then we have already
+        # if fewer than 'window' raw items were available, then we have already
         # read all the inbound lines - set seq_consumed flag accordingly
-        self.seq_consumed = len(self.lookahead_buffer) < window
+        self.seq_consumed = len(temp) < window
 
     def __iter__(self):
         return self
 
     def __next__(self):
-        if not self.seq_consumed:
+        while not self.seq_consumed and len(self.lookahead_buffer) <= self.window:
             # read another line from the input
             try:
                 new_line = next(self.seq_iter)
