@@ -367,6 +367,20 @@ class LogMergerApplication:
                 "timestamp": ts.strftime("%Y-%m-%d %H:%M:%S.%f")[:23] if ts > datetime.min else ""
             }
 
+        # define a class to store merged file lines (to be better on memory usage than
+        # using a dict for each line)
+        # build and yield a dict for each timestamp
+        MergedLineContent = type(
+            "MergedLineContent",
+            (object,),
+            {
+                "line": str,
+                "timestamp": str,
+                **{fname: str for fname in self.file_names},
+                "__init__": lambda self, kwargs: [setattr(self, k, v) for k, v in kwargs.items()] and None,
+            }
+        )
+
         # build and yield a dict for each timestamp
         for line_number, (timestamp, items) in enumerate(merger, start=1):
 
@@ -382,8 +396,8 @@ class LogMergerApplication:
                 fname, (_, line) = item
                 line_dict[fname] = line
 
-            # yield the populated dict
-            yield line_dict
+            # yield the populated line
+            yield MergedLineContent(line_dict)
 
     def _display_merged_lines_interactively(
             self,

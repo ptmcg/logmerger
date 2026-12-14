@@ -1,5 +1,10 @@
 ## [Unreleased]
 
+### Fixed
+
+- Optimized file reading by defining a custom storage class instead of
+  using dicts.
+
 
 ## [0.13.0] - 2025-11-15
 
