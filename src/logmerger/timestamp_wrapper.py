@@ -4,6 +4,7 @@ import os
 import string
 from datetime import datetime
 from functools import partial
+import itertools
 from pathlib import Path
 import re
 from typing import Callable, TypeVar, Union
@@ -29,7 +30,13 @@ class TimestampedLineTransformer:
     has_timezone = False
 
     custom_transformers = []
-    custom_transformer_suffixes = iter(string.ascii_uppercase)
+    @staticmethod
+    def _custom_transformer_suffixes():
+        for length in itertools.count(1):
+            for letters in itertools.product(string.ascii_uppercase, repeat=length):
+                yield "".join(letters)
+
+    custom_transformer_suffixes = _custom_transformer_suffixes()
 
     def __init_subclass__(cls):
         cls.match = re.compile(cls.pattern).match

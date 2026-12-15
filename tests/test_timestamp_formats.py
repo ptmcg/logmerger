@@ -296,3 +296,23 @@ _fractional_param_cases = _build_fractional_cases()
 @pytest.mark.parametrize("tz_class, string_date, expected_datetime", _fractional_param_cases)
 def test_timestamp_format_parsing_fractional(tz_class: str, string_date: str, expected_datetime: datetime):
     _test_timestamp_format_parsing(string_date, tz_class, expected_datetime)
+
+
+def test_make_custom_transformers_beyond_26_classes():
+    saved_custom = list(TimestampedLineTransformer.custom_transformers)
+    saved_suffixes = TimestampedLineTransformer.custom_transformer_suffixes
+    TimestampedLineTransformer.custom_transformers = []
+    try:
+        TimestampedLineTransformer.make_custom_transformers(r"(\[T1\] )((...) )")
+        TimestampedLineTransformer.make_custom_transformers(r"(\[T2\] )((...) )")
+        t1 = TimestampedLineTransformer.make_transformer_from_sample_line("[T1] 2023-07-14 08:00:01 log one")
+        t2 = TimestampedLineTransformer.make_transformer_from_sample_line("[T2] 2023-07-14 08:00:01 log two")
+        dt1, msg1 = t1("[T1] 2023-07-14 08:00:01 log one")
+        dt2, msg2 = t2("[T2] 2023-07-14 08:00:01 log two")
+        assert dt1 == datetime(2023, 7, 14, 8, 0, 1)
+        assert msg1 == "[T1] log one"
+        assert dt2 == datetime(2023, 7, 14, 8, 0, 1)
+        assert msg2 == "[T2] log two"
+    finally:
+        TimestampedLineTransformer.custom_transformers = saved_custom
+        TimestampedLineTransformer.custom_transformer_suffixes = saved_suffixes
