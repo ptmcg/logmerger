@@ -1,6 +1,9 @@
+from datetime import datetime, timedelta
+from operator import itemgetter
 from pprint import pprint
 import pytest
 
+from logmerger.multiline_log_handler import MultilineLogCollapser, WindowedSort
 from .util import contains_list
 from .logmerger_testing import LogMergerTestApp
 
@@ -192,3 +195,47 @@ def test_line_ooo_and_dedup(log_file: str, expected_lines):
 )
 def test_drop_non_timestamped_lines(log_file, expected_lines):
     _run_merging_test(log_file, expected_lines, ignore_non_timestamped=True)
+
+
+def test_windowed_sort_does_not_truncate_after_initial_duplicates():
+    items = [(1, ["a"]), (2, ["b"]), (1, ["c"]), (3, ["d"]), (4, ["e"]), (5, ["f"])]
+    assert list(WindowedSort(3, items, key=itemgetter(0))) == [
+        (1, ["a", "c"]),
+        (2, ["b"]),
+        (3, ["d"]),
+        (4, ["e"]),
+        (5, ["f"]),
+    ]
+
+
+def test_windowed_sort_maintains_lookahead_window_across_duplicates():
+    items = [
+        (1, ["a"]),
+        (2, ["b"]),
+        (3, ["c"]),
+        (2, ["d"]),
+        (3, ["e"]),
+        (3, ["f"]),
+        (5, ["g"]),
+        (4, ["h"]),
+    ]
+    assert list(WindowedSort(3, items, key=itemgetter(0))) == [
+        (1, ["a"]),
+        (2, ["b", "d"]),
+        (3, ["c", "e", "f"]),
+        (4, ["h"]),
+        (5, ["g"]),
+    ]
+
+
+def test_multiline_collapser_preserves_lines_after_early_duplicate_timestamp():
+    base = datetime(2023, 7, 14, 8, 0, 0)
+    log_seq = [(base + timedelta(seconds=i), f"msg {i}") for i in range(44)]
+    # Insert a duplicate timestamp out-of-order inside the initial 40-item window
+    log_seq.insert(5, (base, "msg 0 dup"))
+
+    collapsed = list(MultilineLogCollapser()(log_seq))
+    assert len(collapsed) == 44
+    assert collapsed[0] == (base, "msg 0\nmsg 0 dup")
+    assert collapsed[-1] == (base + timedelta(seconds=43), "msg 43")
+
