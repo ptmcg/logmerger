@@ -16,6 +16,11 @@
 - Optimized file reading by defining a custom storage class instead of
   using dicts.
 
+### Fixed
+
+- Fixed bug during reading input when duplicate timestamp rows cause
+  dropping of following log lines.
+
 
 ## [0.13.0] - 2025-11-15
 
